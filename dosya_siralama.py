@@ -12,14 +12,19 @@ from typing import Dict, List, Tuple, Optional, Any
 from collections import Counter
 import re
 
+from utils import (
+    ensure_dir, format_size, get_extension, increment_count, join_row,
+    read_json, read_text_file, sheet_to_text, unique_path, warn_missing_dependency,
+    write_json
+)
+
 # psutil'u deneyerek import et
 try:
     import psutil
     PSUTIL_AVAILABLE = True
 except ImportError:
     PSUTIL_AVAILABLE = False
-    print("Uyarı: psutil kütüphanesi kurulu değil. Sistem optimizasyonları devre dışı.")
-    print("Kurmak için: pip install psutil")
+    warn_missing_dependency("Sistem optimizasyonları", "psutil")
 
 # Doküman işleme kütüphaneleri
 try:
@@ -27,40 +32,35 @@ try:
     PDF_AVAILABLE = True
 except ImportError:
     PDF_AVAILABLE = False
-    print("Uyarı: pypdf kütüphanesi kurulu değil. PDF desteği devre dışı.")
-    print("Kurmak için: pip install pypdf")
+    warn_missing_dependency("PDF desteği", "pypdf")
 
 try:
     import docx
     DOCX_AVAILABLE = True
 except ImportError:
     DOCX_AVAILABLE = False
-    print("Uyarı: python-docx kütüphanesi kurulu değil. DOCX desteği devre dışı.")
-    print("Kurmak için: pip install python-docx")
+    warn_missing_dependency("DOCX desteği", "python-docx")
 
 try:
     import pptx
     PPTX_AVAILABLE = True
 except ImportError:
     PPTX_AVAILABLE = False
-    print("Uyarı: python-pptx kütüphanesi kurulu değil. PPTX desteği devre dışı.")
-    print("Kurmak için: pip install python-pptx")
+    warn_missing_dependency("PPTX desteği", "python-pptx")
 
 try:
     from openpyxl import load_workbook
     EXCEL_AVAILABLE = True
 except ImportError:
     EXCEL_AVAILABLE = False
-    print("Uyarı: openpyxl kütüphanesi kurulu değil. Excel (.xlsx) desteği devre dışı.")
-    print("Kurmak için: pip install openpyxl")
+    warn_missing_dependency("Excel (.xlsx) desteği", "openpyxl")
 
 try:
     import xlrd
     XLRD_AVAILABLE = True
 except ImportError:
     XLRD_AVAILABLE = False
-    print("Uyarı: xlrd kütüphanesi kurulu değil. Eski Excel (.xls) desteği devre dışı.")
-    print("Kurmak için: pip install xlrd")
+    warn_missing_dependency("Eski Excel (.xls) desteği", "xlrd")
 
 # AI/ML kütüphaneleri
 try:
@@ -69,18 +69,39 @@ try:
     TRANSFORMERS_AVAILABLE = True
 except ImportError:
     TRANSFORMERS_AVAILABLE = False
-    print("Uyarı: transformers kütüphanesi kurulu değil. AI analizi devre dışı.")
-    print("Kurmak için: pip install transformers torch")
+    warn_missing_dependency("AI analizi", "transformers torch")
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QPushButton, QVBoxLayout, QWidget, 
     QFileDialog, QLabel, QMessageBox, QHBoxLayout, QCheckBox, 
     QProgressBar, QGroupBox, QTextEdit, QTabWidget, QComboBox,
-    QSpinBox, QTableWidget, QTableWidgetItem, QHeaderView, QSlider,
+    QSpinBox, QTableWidget, QHeaderView, QSlider,
     QSplitter, QTreeWidget, QTreeWidgetItem, QLineEdit
 )
 from PySide6.QtCore import Qt, QUrl, Signal, QObject, QThread, QTimer
-from PySide6.QtGui import QDesktopServices, QFont, QIcon, QTextCursor
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
+
+from ui_utils import append_log_line, fill_count_table, fill_table, library_status_text
+
+# ==================== SABİTLER ====================
+
+DOCUMENT_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.xlsx', '.xls', '.txt', '.md']
+IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp']
+
+
+def create_empty_stats() -> dict:
+    """Boş istatistik sözlüğü oluştur"""
+    return {
+        "total_files": 0,
+        "processed_files": 0,
+        "skipped_files": 0,
+        "created_folders": 0,
+        "total_size": 0,
+        "category_distribution": {},
+        "detected_objects": {},
+        "document_categories": {},
+        "errors": []
+    }
 
 # ==================== DOCUMENT ANALYZER ====================
 
@@ -209,12 +230,9 @@ class DocumentAnalyzer:
             # Tablolar
             for table in doc.tables:
                 for row in table.rows:
-                    row_text = []
-                    for cell in row.cells:
-                        if cell.text.strip():
-                            row_text.append(cell.text)
+                    row_text = join_row(cell.text for cell in row.cells)
                     if row_text:
-                        text += " | ".join(row_text) + "\n"
+                        text += row_text + "\n"
             
             return text.strip()
         except Exception as e:
@@ -246,33 +264,17 @@ class DocumentAnalyzer:
     
     def extract_text_from_excel(self, filepath):
         """Excel'den metin çıkar"""
-        ext = os.path.splitext(filepath)[1].lower()
+        ext = get_extension(filepath)
         
         if ext == '.xlsx':
             if not EXCEL_AVAILABLE:
                 return ""
             try:
                 wb = load_workbook(filepath, data_only=True, read_only=True)
-                text = ""
-                
-                for sheet_name in wb.sheetnames:
-                    ws = wb[sheet_name]
-                    sheet_text = []
-                    
-                    for row in ws.iter_rows(values_only=True):
-                        row_text = []
-                        for cell in row:
-                            if cell is not None:
-                                cell_text = str(cell).strip()
-                                if cell_text:
-                                    row_text.append(cell_text)
-                        
-                        if row_text:
-                            sheet_text.append(" | ".join(row_text))
-                    
-                    if sheet_text:
-                        text += f"### {sheet_name} ###\n" + "\n".join(sheet_text) + "\n\n"
-                
+                text = "".join(
+                    sheet_to_text(sheet_name, wb[sheet_name].iter_rows(values_only=True))
+                    for sheet_name in wb.sheetnames
+                )
                 return text.strip()
             except Exception as e:
                 logging.error(f"Excel (.xlsx) okuma hatası {filepath}: {e}")
@@ -282,28 +284,12 @@ class DocumentAnalyzer:
             if not XLRD_AVAILABLE:
                 return ""
             try:
-                import xlrd
                 workbook = xlrd.open_workbook(filepath)
-                text = ""
-                
-                for sheet in workbook.sheets():
-                    sheet_text = []
-                    
-                    for row_idx in range(sheet.nrows):
-                        row_text = []
-                        for col_idx in range(sheet.ncols):
-                            cell = sheet.cell(row_idx, col_idx)
-                            if cell.value:
-                                cell_text = str(cell.value).strip()
-                                if cell_text:
-                                    row_text.append(cell_text)
-                        
-                        if row_text:
-                            sheet_text.append(" | ".join(row_text))
-                    
-                    if sheet_text:
-                        text += f"### {sheet.name} ###\n" + "\n".join(sheet_text) + "\n\n"
-                
+                text = "".join(
+                    sheet_to_text(sheet.name, (sheet.row_values(row_idx)
+                                               for row_idx in range(sheet.nrows)))
+                    for sheet in workbook.sheets()
+                )
                 return text.strip()
             except Exception as e:
                 logging.error(f"Excel (.xls) okuma hatası {filepath}: {e}")
@@ -313,19 +299,7 @@ class DocumentAnalyzer:
     
     def extract_text_from_txt(self, filepath):
         """TXT dosyasından metin çıkar"""
-        try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                return f.read().strip()
-        except UnicodeDecodeError:
-            try:
-                with open(filepath, 'r', encoding='latin-1') as f:
-                    return f.read().strip()
-            except Exception as e:
-                logging.error(f"TXT okuma hatası {filepath}: {e}")
-                return ""
-        except Exception as e:
-            logging.error(f"TXT okuma hatası {filepath}: {e}")
-            return ""
+        return read_text_file(filepath)
     
     def extract_text(self, filepath):
         """Dosya tipine göre metin çıkar"""
@@ -333,25 +307,26 @@ class DocumentAnalyzer:
             logging.error(f"Dosya bulunamadı: {filepath}")
             return ""
         
-        ext = os.path.splitext(filepath)[1].lower()
+        ext = get_extension(filepath)
         
         logging.info(f"Metin çıkarılıyor: {filepath} ({ext})")
         
-        if ext == '.pdf':
-            return self.extract_text_from_pdf(filepath)
-        elif ext == '.docx':
-            return self.extract_text_from_docx(filepath)
-        elif ext == '.pptx':
-            return self.extract_text_from_pptx(filepath)
-        elif ext in ['.xlsx', '.xls']:
-            return self.extract_text_from_excel(filepath)
-        elif ext == '.txt':
-            return self.extract_text_from_txt(filepath)
-        elif ext == '.md':
-            return self.extract_text_from_txt(filepath)
-        else:
+        extractors = {
+            '.pdf': self.extract_text_from_pdf,
+            '.docx': self.extract_text_from_docx,
+            '.pptx': self.extract_text_from_pptx,
+            '.xlsx': self.extract_text_from_excel,
+            '.xls': self.extract_text_from_excel,
+            '.txt': self.extract_text_from_txt,
+            '.md': self.extract_text_from_txt
+        }
+        
+        extractor = extractors.get(ext)
+        if not extractor:
             logging.warning(f"Desteklenmeyen dosya türü: {ext}")
             return ""
+        
+        return extractor(filepath)
     
     def analyze_content(self, text, filename=""):
         """Metin içeriğini analiz et ve kategori öner"""
@@ -502,34 +477,18 @@ class DocumentAnalyzer:
     
     def create_category_structure(self, base_path, category):
         """Kategori klasörünü fiziksel olarak oluşturur ve yolu döndürür."""
-        import os # Hata almamak için fonksiyon içinde de tanımlayabiliriz
-        target_dir = os.path.join(base_path, category)
-        if not os.path.exists(target_dir):
-            os.makedirs(target_dir, exist_ok=True)
-        return target_dir
+        return ensure_dir(os.path.join(base_path, category))
 
     def organize_file(self, source_file, category, output_root):
-        """Dosyayı fiziksel olarak kategorisine taşır."""
-        import os
-        import shutil
-        import time
+        """Dosyayı fiziksel olarak kategorisine kopyalar."""
         try:
             target_dir = self.create_category_structure(output_root, category)
-            filename = os.path.basename(source_file)
-            dest_path = os.path.join(target_dir, filename)
-            
-            # Dosya zaten varsa ismini değiştir (Üzerine yazmamak için)
-            if os.path.exists(dest_path):
-                base, ext = os.path.splitext(filename)
-                dest_path = os.path.join(target_dir, f"{base}_{int(time.time())}{ext}")
-            
+            dest_path = unique_path(target_dir, os.path.basename(source_file))
             shutil.copy2(source_file, dest_path)
             return True, dest_path
         except Exception as e:
             return False, str(e)
-      
-        
-        
+
 
 # ==================== THEME MANAGER ====================
 
@@ -1002,24 +961,15 @@ class ConfigManager:
     
     def load_config(self) -> dict:
         """Yapılandırmayı yükle"""
-        try:
-            if os.path.exists(self.config_file):
-                with open(self.config_file, 'r', encoding='utf-8') as f:
-                    loaded = json.load(f)
-                    config = self.default_config.copy()
-                    config.update(loaded)
-                    return config
-        except Exception as e:
-            logging.error(f"Config yükleme hatası: {e}")
-        return self.default_config.copy()
+        config = self.default_config.copy()
+        loaded = read_json(self.config_file, error_message="Config yükleme hatası")
+        if isinstance(loaded, dict):
+            config.update(loaded)
+        return config
     
     def save_config(self, config: dict):
         """Yapılandırmayı kaydet"""
-        try:
-            with open(self.config_file, 'w', encoding='utf-8') as f:
-                json.dump(config, f, indent=4, ensure_ascii=False)
-        except Exception as e:
-            logging.error(f"Config kaydetme hatası: {e}")
+        write_json(self.config_file, config, error_message="Config kaydetme hatası")
 
 class Translator:
     """Çoklu dil desteği için sınıf"""
@@ -1173,17 +1123,7 @@ class OrganizerWorker(QThread):
         self.start_time = 0
         self.thread_count = 1
         self.enable_optimization = True
-        self.stats = {
-            "total_files": 0,
-            "processed_files": 0,
-            "skipped_files": 0,
-            "created_folders": 0,
-            "total_size": 0,
-            "category_distribution": {},
-            "detected_objects": {},
-            "document_categories": {},
-            "errors": []
-        }
+        self.stats = create_empty_stats()
         self.log_entries = []
         self.processed_counter = 0
         self.lock = multiprocessing.Lock()
@@ -1204,17 +1144,7 @@ class OrganizerWorker(QThread):
         if self.document_ai_modu:
             self.document_analyzer = DocumentAnalyzer(config)
         
-        self.stats = {
-            "total_files": 0,
-            "processed_files": 0,
-            "skipped_files": 0,
-            "created_folders": 0,
-            "total_size": 0,
-            "category_distribution": {},
-            "detected_objects": {},
-            "document_categories": {},
-            "errors": []
-        }
+        self.stats = create_empty_stats()
         self.log_entries = []
         self.processed_counter = 0
     
@@ -1374,37 +1304,29 @@ class OrganizerWorker(QThread):
         ignore_patterns = set(self.config.get("ignore_patterns", []))
         max_size = self.config.get("max_file_size", 500 * 1024 * 1024)
         
+        def add_file(filepath: str):
+            """Boyut sınırını aşmayan dosyayı listeye ekle"""
+            try:
+                if os.path.getsize(filepath) <= max_size:
+                    files.append(filepath)
+                    return
+            except OSError:
+                pass
+            self.stats["skipped_files"] += 1
+        
         try:
             if self.include_subfolders:
                 for root, dirs, filenames in os.walk(self.source_folder):
                     dirs[:] = [d for d in dirs if d not in ignore_patterns]
                     
                     for filename in filenames:
-                        if filename in ignore_patterns:
-                            continue
-                        
-                        filepath = os.path.join(root, filename)
-                        try:
-                            if os.path.getsize(filepath) > max_size:
-                                self.stats["skipped_files"] += 1
-                                continue
-                            files.append(filepath)
-                        except OSError:
-                            self.stats["skipped_files"] += 1
+                        if filename not in ignore_patterns:
+                            add_file(os.path.join(root, filename))
             else:
                 for item in os.listdir(self.source_folder):
-                    if item in ignore_patterns:
-                        continue
-                    
                     itempath = os.path.join(self.source_folder, item)
-                    if os.path.isfile(itempath):
-                        try:
-                            if os.path.getsize(itempath) <= max_size:
-                                files.append(itempath)
-                            else:
-                                self.stats["skipped_files"] += 1
-                        except OSError:
-                            self.stats["skipped_files"] += 1
+                    if item not in ignore_patterns and os.path.isfile(itempath):
+                        add_file(itempath)
             
             return files
         except Exception as e:
@@ -1472,7 +1394,7 @@ class OrganizerWorker(QThread):
         for i, filepath in enumerate(file_chunk):
             try:
                 filename = os.path.basename(filepath)
-                ext = os.path.splitext(filename)[1].lower()
+                ext = get_extension(filename)
                 
                 # İlerleme durumunu güncelle
                 with self.lock:
@@ -1487,14 +1409,13 @@ class OrganizerWorker(QThread):
                         self.signals.status.emit(f"İşleniyor: {self.processed_counter}/{total_files} dosya")
                 
                 # Doküman analizi modu
-                if self.document_ai_modu and ext in ['.pdf', '.docx', '.pptx', '.xlsx', '.xls', '.txt', '.md']:
+                if self.document_ai_modu and ext in DOCUMENT_EXTENSIONS:
                     category, subcategory, detected_objects = self._determine_document_category(filepath)
                     
                     if category:
                         # Doküman istatistiklerini güncelle
                         with self.lock:
-                            self.stats["document_categories"][category] = \
-                                self.stats["document_categories"].get(category, 0) + 1
+                            increment_count(self.stats["document_categories"], category)
                     
                     target_category = category if category else "Diğer_Belgeler"
                     
@@ -1508,7 +1429,7 @@ class OrganizerWorker(QThread):
                 else:
                     target_dir = os.path.join(self.source_folder, target_category)
                 
-                os.makedirs(target_dir, exist_ok=True)
+                ensure_dir(target_dir)
                 
                 new_path = self._move_file(filepath, target_dir, filename)
                 
@@ -1519,12 +1440,10 @@ class OrganizerWorker(QThread):
                         self.stats["total_size"] += file_size
                         
                         full_category = f"{target_category}/{subcategory}" if subcategory else target_category
-                        self.stats["category_distribution"][full_category] = \
-                            self.stats["category_distribution"].get(full_category, 0) + 1
+                        increment_count(self.stats["category_distribution"], full_category)
                         
                         for obj in detected_objects:
-                            self.stats["detected_objects"][obj] = \
-                                self.stats["detected_objects"].get(obj, 0) + 1
+                            increment_count(self.stats["detected_objects"], obj)
                         
                         self.log_entries.append({
                             "old_path": filepath,
@@ -1548,17 +1467,17 @@ class OrganizerWorker(QThread):
     def _determine_category(self, filepath: str) -> Tuple[str, str, List[str]]:
         """Dosya için kategori belirle"""
         filename = os.path.basename(filepath)
-        ext = os.path.splitext(filename)[1].lower()
+        ext = get_extension(filename)
         
         categories = self.config.get("kategoriler", {})
         for category, extensions in categories.items():
             if ext in extensions:
-                if self.ai_modu and ext in ['.jpg', '.jpeg', '.png', '.webp', '.bmp']:
+                if self.ai_modu and ext in IMAGE_EXTENSIONS:
                     ai_category, detected_objects = self._ai_analyze(filepath)
                     return category, ai_category, detected_objects
                 return category, "", []
         
-        if self.ai_modu and self.ai_pipeline and ext in ['.jpg', '.jpeg', '.png', '.webp', '.bmp']:
+        if self.ai_modu and self.ai_pipeline and ext in IMAGE_EXTENSIONS:
             ai_category, detected_objects = self._ai_analyze(filepath)
             return "AI_Sınıflandırma", ai_category, detected_objects
         
@@ -1691,13 +1610,7 @@ class OrganizerWorker(QThread):
     
     def _move_file(self, old_path: str, target_dir: str, filename: str) -> Optional[str]:
         """Dosyayı taşı"""
-        new_path = os.path.join(target_dir, filename)
-        
-        counter = 1
-        name, ext = os.path.splitext(filename)
-        while os.path.exists(new_path):
-            new_path = os.path.join(target_dir, f"{name}_{counter}{ext}")
-            counter += 1
+        new_path = unique_path(target_dir, filename)
         
         try:
             shutil.move(old_path, new_path)
@@ -1727,10 +1640,7 @@ class OrganizerWorker(QThread):
         log_path = os.path.join(self.source_folder, ".dosya_sirala_duzenle_gecmis.json")
         
         try:
-            existing_logs = []
-            if os.path.exists(log_path):
-                with open(log_path, 'r', encoding='utf-8') as f:
-                    existing_logs = json.load(f)
+            existing_logs = read_json(log_path, default=[], error_message="Log okuma hatası") or []
             
             new_log_entry = {
                 "timestamp": datetime.now().isoformat(),
@@ -1751,8 +1661,7 @@ class OrganizerWorker(QThread):
             if len(existing_logs) > 5:
                 existing_logs = existing_logs[-5:]
             
-            with open(log_path, 'w', encoding='utf-8') as f:
-                json.dump(existing_logs, f, indent=4, ensure_ascii=False)
+            write_json(log_path, existing_logs, error_message="Log kaydetme hatası")
                 
         except Exception as e:
             logging.error(f"Log kaydetme hatası: {e}")
@@ -1770,13 +1679,7 @@ class OrganizerWorker(QThread):
             pass
         
         self.stats["created_folders"] = folder_count
-        
-        size = self.stats["total_size"]
-        for unit in ['B', 'KB', 'MB', 'GB']:
-            if size < 1024.0:
-                self.stats["formatted_size"] = f"{size:.2f} {unit}"
-                break
-            size /= 1024.0
+        self.stats["formatted_size"] = format_size(self.stats["total_size"])
 
 # ==================== DOCUMENT ANALYSIS THREAD ====================
 
@@ -1879,6 +1782,14 @@ class DosyaDuzenleyici(QMainWindow):
         self.init_ui()
         self.apply_theme()
         self.update_ui_texts()
+    
+    def localize(self, turkish: str, english: str) -> str:
+        """Aktif dile göre metin seç"""
+        return turkish if self.current_language == "tr" else english
+    
+    def translate(self, key: str) -> str:
+        """Çeviri sözlüğünden aktif dildeki metni al"""
+        return self.translator.get_text(key, self.current_language)
     
     def setup_logging(self):
         """Loglama sistemini kur"""
@@ -2404,38 +2315,14 @@ class DosyaDuzenleyici(QMainWindow):
     
     def get_library_status(self):
         """Kütüphane durumlarını al"""
-        status = []
-        if PDF_AVAILABLE:
-            status.append("✓ PDF")
-        else:
-            status.append("✗ PDF")
-        
-        if DOCX_AVAILABLE:
-            status.append("✓ DOCX")
-        else:
-            status.append("✗ DOCX")
-        
-        if PPTX_AVAILABLE:
-            status.append("✓ PPTX")
-        else:
-            status.append("✗ PPTX")
-        
-        if EXCEL_AVAILABLE:
-            status.append("✓ Excel (.xlsx)")
-        else:
-            status.append("✗ Excel (.xlsx)")
-        
-        if XLRD_AVAILABLE:
-            status.append("✓ Excel (.xls)")
-        else:
-            status.append("✗ Excel (.xls)")
-        
-        if TRANSFORMERS_AVAILABLE:
-            status.append("✓ AI Model")
-        else:
-            status.append("✗ AI Model")
-        
-        return " | ".join(status)
+        return library_status_text([
+            ("PDF", PDF_AVAILABLE),
+            ("DOCX", DOCX_AVAILABLE),
+            ("PPTX", PPTX_AVAILABLE),
+            ("Excel (.xlsx)", EXCEL_AVAILABLE),
+            ("Excel (.xls)", XLRD_AVAILABLE),
+            ("AI Model", TRANSFORMERS_AVAILABLE)
+        ])
     
     def setup_status_bar(self):
         """Durum çubuğunu ayarla"""
@@ -2449,12 +2336,13 @@ class DosyaDuzenleyici(QMainWindow):
     
     def select_folder(self):
         """Klasör seç"""
-        folder_dialog_title = "Klasör Seç" if self.current_language == "tr" else "Select Folder"
+        folder_dialog_title = self.localize("Klasör Seç", "Select Folder")
         folder = QFileDialog.getExistingDirectory(self, folder_dialog_title)
         if folder:
             self.selected_folder = os.path.abspath(folder)
-            folder_name_msg = f"Seçilen: {os.path.basename(self.selected_folder)}" if self.current_language == "tr" else f"Selected: {os.path.basename(self.selected_folder)}"
-            self.folder_label.setText(folder_name_msg)
+            folder_name = os.path.basename(self.selected_folder)
+            self.folder_label.setText(self.localize(f"Seçilen: {folder_name}",
+                                                    f"Selected: {folder_name}"))
             self.btn_start.setEnabled(True)
             self.btn_ai.setEnabled(True)
             self.btn_document_ai.setEnabled(True)
@@ -2470,8 +2358,11 @@ class DosyaDuzenleyici(QMainWindow):
     def start_organization(self, ai_mode: bool, document_ai: bool):
         """Düzenleme işlemini başlat"""
         if not self.selected_folder:
-            warning_msg = "Lütfen önce bir klasör seçin!" if self.current_language == "tr" else "Please select a folder first!"
-            QMessageBox.warning(self, "Uyarı" if self.current_language == "tr" else "Warning", warning_msg)
+            QMessageBox.warning(
+                self,
+                self.localize("Uyarı", "Warning"),
+                self.localize("Lütfen önce bir klasör seçin!", "Please select a folder first!")
+            )
             return
         
         # Sistem kontrolü
@@ -2481,35 +2372,30 @@ class DosyaDuzenleyici(QMainWindow):
             try:
                 cpu_count = psutil.cpu_count(logical=True) or 2
                 if thread_count > cpu_count * 4:
-                    if self.current_language == "tr":
-                        message = (f"Seçtiğiniz thread sayısı ({thread_count}) sisteminizin "
-                                  f"kapasitesinden ({cpu_count} thread) çok yüksek.\n\n"
-                                  f"Bu, performansı DÜŞÜREBİLİR ve sistemi yavaşlatabilir.\n\n"
-                                  f"Önerilen: {min(16, cpu_count * 2)} thread\n"
-                                  f"Devam etmek istiyor musunuz?")
-                        title = "Yüksek Thread Uyarısı"
-                        yes_text = "Evet, Devam Et"
-                        no_text = "Hayır, Ayarları Düzelt"
-                    else:
-                        message = (f"Selected thread count ({thread_count}) is much higher than "
-                                  f"your system capacity ({cpu_count} threads).\n\n"
-                                  f"This may DECREASE performance and slow down the system.\n\n"
-                                  f"Recommended: {min(16, cpu_count * 2)} threads\n"
-                                  f"Do you want to continue?")
-                        title = "High Thread Warning"
-                        yes_text = "Yes, Continue"
-                        no_text = "No, Fix Settings"
+                    recommended = min(16, cpu_count * 2)
+                    message = self.localize(
+                        (f"Seçtiğiniz thread sayısı ({thread_count}) sisteminizin "
+                         f"kapasitesinden ({cpu_count} thread) çok yüksek.\n\n"
+                         f"Bu, performansı DÜŞÜREBİLİR ve sistemi yavaşlatabilir.\n\n"
+                         f"Önerilen: {recommended} thread\n"
+                         f"Devam etmek istiyor musunuz?"),
+                        (f"Selected thread count ({thread_count}) is much higher than "
+                         f"your system capacity ({cpu_count} threads).\n\n"
+                         f"This may DECREASE performance and slow down the system.\n\n"
+                         f"Recommended: {recommended} threads\n"
+                         f"Do you want to continue?")
+                    )
                     
                     reply = QMessageBox.question(
                         self, 
-                        title,
+                        self.localize("Yüksek Thread Uyarısı", "High Thread Warning"),
                         message,
                         QMessageBox.Yes | QMessageBox.No,
                         QMessageBox.No
                     )
                     
                     if reply == QMessageBox.No:
-                        self.spin_threads.setValue(min(16, cpu_count * 2))
+                        self.spin_threads.setValue(recommended)
                         self.tab_widget.setCurrentIndex(3)  # Ayarlar sekmesine git
                         return
             except Exception as e:
@@ -2532,7 +2418,8 @@ class DosyaDuzenleyici(QMainWindow):
         self.worker_thread.signals.progress.connect(self.progress_bar.setValue)
         self.worker_thread.signals.status.connect(self.status_label.setText)
         self.worker_thread.signals.finished.connect(self.operation_finished)
-        self.worker_thread.signals.error.connect(lambda msg: QMessageBox.critical(self, "Hata" if self.current_language == "tr" else "Error", msg))
+        self.worker_thread.signals.error.connect(
+            lambda msg: QMessageBox.critical(self, self.localize("Hata", "Error"), msg))
         self.worker_thread.signals.stats_update.connect(self.update_statistics)
         self.worker_thread.signals.file_processed.connect(self.update_file_list)
         self.worker_thread.signals.ai_analysis_result.connect(self.update_ai_results)
@@ -2549,14 +2436,11 @@ class DosyaDuzenleyici(QMainWindow):
         self.ai_results_text.clear()
         self.system_info_label.setText("")
         
-        if self.current_language == "tr":
-            mode_text = "AI" if ai_mode else ("Doküman AI" if document_ai else "Normal")
-            status_text = f"İşlem başlatılıyor ({thread_count} thread, {mode_text})..."
-        else:
-            mode_text = "AI" if ai_mode else ("Document AI" if document_ai else "Normal")
-            status_text = f"Starting process ({thread_count} threads, {mode_text})..."
-        
-        self.status_label.setText(status_text)
+        mode_text = "AI" if ai_mode else (
+            self.localize("Doküman AI", "Document AI") if document_ai else "Normal")
+        self.status_label.setText(self.localize(
+            f"İşlem başlatılıyor ({thread_count} thread, {mode_text})...",
+            f"Starting process ({thread_count} threads, {mode_text})..."))
         
         self.worker_thread.start()
     
@@ -2568,14 +2452,11 @@ class DosyaDuzenleyici(QMainWindow):
         
         # Doküman dosyalarını topla
         doc_files = []
-        doc_extensions = ['.pdf', '.docx', '.pptx', '.xlsx', '.xls', '.txt', '.md']
         
         for root, dirs, files in os.walk(self.selected_folder):
             for filename in files:
-                ext = os.path.splitext(filename)[1].lower()
-                if ext in doc_extensions:
-                    filepath = os.path.join(root, filename)
-                    doc_files.append(filepath)
+                if get_extension(filename) in DOCUMENT_EXTENSIONS:
+                    doc_files.append(os.path.join(root, filename))
         
         if not doc_files:
             QMessageBox.information(self, "Bilgi", "Analiz edilecek doküman bulunamadı!")
@@ -2587,7 +2468,8 @@ class DosyaDuzenleyici(QMainWindow):
         self.document_worker.signals.progress.connect(self.progress_bar.setValue)
         self.document_worker.signals.status.connect(self.status_label.setText)
         self.document_worker.signals.finished.connect(self.document_analysis_finished)
-        self.document_worker.signals.error.connect(lambda msg: QMessageBox.critical(self, "Hata", msg))
+        self.document_worker.signals.error.connect(
+            lambda msg: QMessageBox.critical(self, self.localize("Hata", "Error"), msg))
         self.document_worker.signals.document_analyzed.connect(self.update_document_tree)
         
         self.progress_bar.setVisible(True)
@@ -2621,16 +2503,7 @@ class DosyaDuzenleyici(QMainWindow):
         try:
             # Metadata'dan boyutu al
             meta_dict = json.loads(metadata)
-            size = meta_dict.get("dosya_boyutu", 0)
-            
-            # Boyutu formatla
-            for unit in ['B', 'KB', 'MB', 'GB']:
-                if size < 1024.0:
-                    size_str = f"{size:.1f} {unit}"
-                    break
-                size /= 1024.0
-            else:
-                size_str = f"{size:.1f} GB"
+            size_str = format_size(meta_dict.get("dosya_boyutu", 0), decimals=1)
             
             item = QTreeWidgetItem([filename, category, summary[:100] + "..." if len(summary) > 100 else summary, size_str])
             self.doc_tree.addTopLevelItem(item)
@@ -2659,26 +2532,17 @@ class DosyaDuzenleyici(QMainWindow):
     def filter_documents(self):
         """Dokümanları filtrele"""
         filter_type = self.doc_filter_combo.currentText()
+        filter_extensions = {
+            "PDF": ['.pdf'],
+            "DOCX": ['.docx'],
+            "PPTX": ['.pptx'],
+            "Excel": ['.xlsx', '.xls'],
+            "TXT": ['.txt']
+        }.get(filter_type)
         
         for i in range(self.doc_tree.topLevelItemCount()):
             item = self.doc_tree.topLevelItem(i)
-            filename = item.text(0)
-            ext = os.path.splitext(filename)[1].lower()
-            
-            show = False
-            if filter_type == "Tümü":
-                show = True
-            elif filter_type == "PDF" and ext == '.pdf':
-                show = True
-            elif filter_type == "DOCX" and ext == '.docx':
-                show = True
-            elif filter_type == "PPTX" and ext == '.pptx':
-                show = True
-            elif filter_type == "Excel" and ext in ['.xlsx', '.xls']:
-                show = True
-            elif filter_type == "TXT" and ext == '.txt':
-                show = True
-            
+            show = filter_extensions is None or get_extension(item.text(0)) in filter_extensions
             item.setHidden(not show)
     
     def view_document_details(self, item, column):
@@ -2728,8 +2592,7 @@ class DosyaDuzenleyici(QMainWindow):
         if file_path:
             try:
                 if file_path.endswith('.json'):
-                    with open(file_path, 'w', encoding='utf-8') as f:
-                        json.dump(self.document_results, f, indent=4, ensure_ascii=False)
+                    write_json(file_path, self.document_results)
                 elif file_path.endswith('.csv'):
                     # CSV için düzleştirilmiş veri
                     import csv
@@ -2755,15 +2618,9 @@ class DosyaDuzenleyici(QMainWindow):
     def update_document_analysis(self, filename: str, category: str, summary: str, metadata: str):
         """Doküman analizi güncellemesi"""
         # Ana sekmedeki AI sonuçlarına ekle
-        current_text = self.ai_results_text.toPlainText()
-        new_entry = f"📄 {filename}: {category} - {summary[:50]}...\n"
-        
-        lines = current_text.split('\n')
-        if len(lines) > 10:
-            lines = lines[-10:]
-            current_text = '\n'.join(lines)
-        
-        self.ai_results_text.setText(current_text + new_entry)
+        append_log_line(self.ai_results_text,
+                        f"📄 {filename}: {category} - {summary[:50]}...\n",
+                        max_lines=10)
     
     def operation_finished(self, success: bool, stats: dict):
         """İşlem tamamlandığında"""
@@ -2778,30 +2635,22 @@ class DosyaDuzenleyici(QMainWindow):
             actual_threads = stats.get("thread_count_used", 1)
             
             if requested_threads != actual_threads and self.cb_system_optimization.isChecked():
-                if self.current_language == "tr":
-                    thread_info = f" (İstenen: {requested_threads}, Kullanılan: {actual_threads} thread)"
-                else:
-                    thread_info = f" (Requested: {requested_threads}, Used: {actual_threads} threads)"
+                thread_info = self.localize(
+                    f" (İstenen: {requested_threads}, Kullanılan: {actual_threads} thread)",
+                    f" (Requested: {requested_threads}, Used: {actual_threads} threads)")
             else:
-                if self.current_language == "tr":
-                    thread_info = f" ({actual_threads} thread)"
-                else:
-                    thread_info = f" ({actual_threads} threads)"
+                thread_info = self.localize(f" ({actual_threads} thread)",
+                                            f" ({actual_threads} threads)")
             
-            if self.current_language == "tr":
-                status_text = f"✓ İşlem başarıyla tamamlandı!{thread_info}"
-            else:
-                status_text = f"✓ Operation completed successfully!{thread_info}"
-            
-            self.status_label.setText(status_text)
+            self.status_label.setText(self.localize(
+                f"✓ İşlem başarıyla tamamlandı!{thread_info}",
+                f"✓ Operation completed successfully!{thread_info}"))
             self.update_statistics_display(stats)
             self.logger.info(f"İşlem tamamlandı: {stats}")
             self.tab_widget.setCurrentIndex(2)  # İstatistikler sekmesine git
         else:
-            if self.current_language == "tr":
-                self.status_label.setText("✗ İşlem sırasında hata oluştu!")
-            else:
-                self.status_label.setText("✗ An error occurred during operation!")
+            self.status_label.setText(self.localize("✗ İşlem sırasında hata oluştu!",
+                                                    "✗ An error occurred during operation!"))
     
     def check_log_file(self):
         """Log dosyasını kontrol et"""
@@ -2809,19 +2658,17 @@ class DosyaDuzenleyici(QMainWindow):
             return
         
         log_path = os.path.join(self.selected_folder, self.log_file)
-        if os.path.exists(log_path):
-            try:
-                with open(log_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    count = len(data) if isinstance(data, list) else 0
-                    undo_text = self.translator.get_text('undo', self.current_language)
-                    self.btn_undo.setText(f"{undo_text} ({count})")
-                    self.btn_undo.setEnabled(count > 0)
-            except:
-                self.btn_undo.setEnabled(False)
-        else:
-            self.btn_undo.setText(self.translator.get_text("undo", self.current_language))
+        undo_text = self.translate("undo")
+        
+        if not os.path.exists(log_path):
+            self.btn_undo.setText(undo_text)
             self.btn_undo.setEnabled(False)
+            return
+        
+        data = read_json(log_path, default=[], error_message="Geçmiş okuma hatası")
+        count = len(data) if isinstance(data, list) else 0
+        self.btn_undo.setText(f"{undo_text} ({count})" if count else undo_text)
+        self.btn_undo.setEnabled(count > 0)
     
     def undo_action(self):
         """Son işlemi geri al"""
@@ -2830,8 +2677,7 @@ class DosyaDuzenleyici(QMainWindow):
             return
         
         try:
-            with open(log_path, 'r', encoding='utf-8') as f:
-                history = json.load(f)
+            history = read_json(log_path, default=[], error_message="Geçmiş okuma hatası")
             
             if not history:
                 return
@@ -2843,34 +2689,27 @@ class DosyaDuzenleyici(QMainWindow):
             for move in movements:
                 try:
                     if os.path.exists(move["new_path"]):
-                        old_dir = os.path.dirname(move["old_path"])
-                        os.makedirs(old_dir, exist_ok=True)
+                        ensure_dir(os.path.dirname(move["old_path"]))
                         shutil.move(move["new_path"], move["old_path"])
                         success_count += 1
                 except Exception as e:
                     logging.error(f"Geri alma hatası {move['new_path']}: {e}")
             
             if history:
-                with open(log_path, 'w', encoding='utf-8') as f:
-                    json.dump(history, f, indent=4)
+                write_json(log_path, history, error_message="Geçmiş kaydetme hatası")
             else:
                 os.remove(log_path)
             
-            if self.current_language == "tr":
-                success_msg = f"✓ {success_count} dosya geri alındı!"
-            else:
-                success_msg = f"✓ {success_count} files restored!"
-            self.status_label.setText(success_msg)
+            self.status_label.setText(self.localize(f"✓ {success_count} dosya geri alındı!",
+                                                    f"✓ {success_count} files restored!"))
             self.check_log_file()
             self.file_list.clear()
             self.ai_results_text.clear()
             
         except Exception as e:
-            if self.current_language == "tr":
-                error_msg = f"Geri alma hatası: {str(e)}"
-            else:
-                error_msg = f"Restore error: {str(e)}"
-            QMessageBox.critical(self, "Hata" if self.current_language == "tr" else "Error", error_msg)
+            QMessageBox.critical(self, self.localize("Hata", "Error"),
+                                 self.localize(f"Geri alma hatası: {str(e)}",
+                                               f"Restore error: {str(e)}"))
             self.logger.error(f"Geri alma hatası: {e}")
     
     def create_backup(self):
@@ -2901,124 +2740,51 @@ class DosyaDuzenleyici(QMainWindow):
     
     def update_statistics_display(self, stats: dict):
         """İstatistikleri görüntüle"""
-        self.stats_table.setRowCount(8)
+        processing_time = stats.get('processing_time', 0)
+        rows = [
+            [self.localize("Toplam Dosya", "Total Files"),
+             str(stats.get("total_files", 0))],
+            [self.localize("İşlenen Dosya", "Processed Files"),
+             str(stats.get("processed_files", 0))],
+            [self.localize("Atlanan Dosya", "Skipped Files"),
+             str(stats.get("skipped_files", 0))],
+            [self.localize("Oluşturulan Klasör", "Created Folders"),
+             str(stats.get("created_folders", 0))],
+            [self.localize("İstenen Thread Sayısı", "Requested Threads"),
+             str(stats.get("requested_threads", stats.get("thread_count_used", 1)))],
+            [self.localize("Kullanılan Thread Sayısı", "Threads Used"),
+             str(stats.get("thread_count_used", 1))],
+            [self.localize("Toplam Boyut", "Total Size"),
+             stats.get("formatted_size", "0 B")],
+            [self.localize("İşlem Süresi", "Processing Time"),
+             self.localize(f"{processing_time:.2f} saniye", f"{processing_time:.2f} seconds")]
+        ]
         
-        if self.current_language == "tr":
-            rows = [
-                ["Toplam Dosya", str(stats.get("total_files", 0))],
-                ["İşlenen Dosya", str(stats.get("processed_files", 0))],
-                ["Atlanan Dosya", str(stats.get("skipped_files", 0))],
-                ["Oluşturulan Klasör", str(stats.get("created_folders", 0))],
-                ["İstenen Thread Sayısı", str(stats.get("requested_threads", stats.get("thread_count_used", 1)))],
-                ["Kullanılan Thread Sayısı", str(stats.get("thread_count_used", 1))],
-                ["Toplam Boyut", stats.get("formatted_size", "0 B")],
-                ["İşlem Süresi", f"{stats.get('processing_time', 0):.2f} saniye"]
-            ]
-        else:
-            rows = [
-                ["Total Files", str(stats.get("total_files", 0))],
-                ["Processed Files", str(stats.get("processed_files", 0))],
-                ["Skipped Files", str(stats.get("skipped_files", 0))],
-                ["Created Folders", str(stats.get("created_folders", 0))],
-                ["Requested Threads", str(stats.get("requested_threads", stats.get("thread_count_used", 1)))],
-                ["Threads Used", str(stats.get("thread_count_used", 1))],
-                ["Total Size", stats.get("formatted_size", "0 B")],
-                ["Processing Time", f"{stats.get('processing_time', 0):.2f} seconds"]
-            ]
+        fill_table(self.stats_table, rows)
         
-        for i, row in enumerate(rows):
-            for j, cell in enumerate(row):
-                item = QTableWidgetItem(cell)
-                item.setTextAlignment(Qt.AlignCenter)
-                self.stats_table.setItem(i, j, item)
+        category_header = self.localize("Kategori", "Category")
         
-        # Kategori dağılımı
-        categories = stats.get("category_distribution", {})
-        self.category_table.setRowCount(len(categories))
+        fill_count_table(self.category_table, stats.get("category_distribution", {}),
+                         [category_header, self.localize("Dosya Sayısı", "File Count")])
         
-        if self.current_language == "tr":
-            self.category_table.setHorizontalHeaderLabels(["Kategori", "Dosya Sayısı"])
-        else:
-            self.category_table.setHorizontalHeaderLabels(["Category", "File Count"])
+        fill_count_table(self.document_category_table, stats.get("document_categories", {}),
+                         [category_header, self.localize("Doküman Sayısı", "Document Count")])
         
-        for i, (category, count) in enumerate(categories.items()):
-            category_item = QTableWidgetItem(category)
-            category_item.setTextAlignment(Qt.AlignCenter)
-            self.category_table.setItem(i, 0, category_item)
-            
-            count_item = QTableWidgetItem(str(count))
-            count_item.setTextAlignment(Qt.AlignCenter)
-            self.category_table.setItem(i, 1, count_item)
-        
-        # Doküman kategorileri
-        doc_categories = stats.get("document_categories", {})
-        self.document_category_table.setRowCount(len(doc_categories))
-        
-        if self.current_language == "tr":
-            self.document_category_table.setHorizontalHeaderLabels(["Kategori", "Doküman Sayısı"])
-        else:
-            self.document_category_table.setHorizontalHeaderLabels(["Category", "Document Count"])
-        
-        for i, (category, count) in enumerate(doc_categories.items()):
-            category_item = QTableWidgetItem(category)
-            category_item.setTextAlignment(Qt.AlignCenter)
-            self.document_category_table.setItem(i, 0, category_item)
-            
-            count_item = QTableWidgetItem(str(count))
-            count_item.setTextAlignment(Qt.AlignCenter)
-            self.document_category_table.setItem(i, 1, count_item)
-        
-        # Nesneler
-        objects = stats.get("detected_objects", {})
-        self.objects_table.setRowCount(len(objects))
-        
-        if self.current_language == "tr":
-            self.objects_table.setHorizontalHeaderLabels(["Nesne", "Sayı"])
-        else:
-            self.objects_table.setHorizontalHeaderLabels(["Object", "Count"])
-        
-        for i, (obj, count) in enumerate(objects.items()):
-            obj_item = QTableWidgetItem(obj)
-            obj_item.setTextAlignment(Qt.AlignCenter)
-            self.objects_table.setItem(i, 0, obj_item)
-            
-            count_item = QTableWidgetItem(str(count))
-            count_item.setTextAlignment(Qt.AlignCenter)
-            self.objects_table.setItem(i, 1, count_item)
+        fill_count_table(self.objects_table, stats.get("detected_objects", {}),
+                         [self.localize("Nesne", "Object"), self.localize("Sayı", "Count")])
     
     def update_file_list(self, filename: str, category: str):
         """Dosya listesini güncelle"""
-        current_text = self.file_list.toPlainText()
-        new_entry = f"✓ {filename} → {category}\n"
-        self.file_list.setText(current_text + new_entry)
-        
-        # DÜZELTME: cursor.movePosition'u düzelt
-        cursor = self.file_list.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        self.file_list.setTextCursor(cursor)
+        append_log_line(self.file_list, f"✓ {filename} → {category}\n")
     
     def update_ai_results(self, filename: str, category: str, objects: List[str]):
         """AI analiz sonuçlarını güncelle"""
         if objects:
             objects_str = ", ".join(objects[:3])
-            current_text = self.ai_results_text.toPlainText()
-            
-            if self.current_language == "tr":
-                new_entry = f"📊 {filename}: {category} [Nesneler: {objects_str}]\n"
-            else:
-                new_entry = f"📊 {filename}: {category} [Objects: {objects_str}]\n"
-            
-            lines = current_text.split('\n')
-            if len(lines) > 10:
-                lines = lines[-10:]
-                current_text = '\n'.join(lines)
-            
-            self.ai_results_text.setText(current_text + new_entry)
-            
-            # DÜZELTME: cursor.movePosition'u düzelt
-            cursor = self.ai_results_text.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            self.ai_results_text.setTextCursor(cursor)
+            label = self.localize("Nesneler", "Objects")
+            append_log_line(self.ai_results_text,
+                            f"📊 {filename}: {category} [{label}: {objects_str}]\n",
+                            max_lines=10)
     
     def change_language(self, language: str):
         """Dili değiştir"""
@@ -3058,101 +2824,100 @@ class DosyaDuzenleyici(QMainWindow):
         self.config["document_analysis_depth"] = depth_map.get(depth_index, "medium")
         
         self.config_manager.save_config(self.config)
-        success_msg = "Ayarlar kaydedildi!" if self.current_language == "tr" else "Settings saved!"
-        QMessageBox.information(self, "Başarılı" if self.current_language == "tr" else "Success", success_msg)
+        QMessageBox.information(self, self.localize("Başarılı", "Success"),
+                                self.localize("Ayarlar kaydedildi!", "Settings saved!"))
     
     def update_ui_texts(self):
         """UI metinlerini güncelle"""
-        self.setWindowTitle(self.translator.get_text("app_title", self.current_language))
+        self.setWindowTitle(self.translate("app_title"))
         
         # Başlık
-        title_text = "📁 AI Doküman Düzenleyici" if self.current_language == "tr" else "📁 AI Document Organizer"
-        self.title_label.setText(title_text)
+        self.title_label.setText(self.localize("📁 AI Doküman Düzenleyici",
+                                               "📁 AI Document Organizer"))
         
         # Buton metinleri
-        self.btn_select.setText(self.translator.get_text("select_folder", self.current_language))
-        self.btn_view.setText(self.translator.get_text("view_folder", self.current_language))
-        self.btn_start.setText(self.translator.get_text("start", self.current_language))
-        self.btn_ai.setText(self.translator.get_text("ai_mode", self.current_language))
-        self.btn_document_ai.setText(self.translator.get_text("document_ai_mode", self.current_language))
-        self.btn_undo.setText(self.translator.get_text("undo", self.current_language))
-        self.btn_save_settings.setText(self.translator.get_text("save_settings", self.current_language))
-        self.btn_analyze_documents.setText(self.translator.get_text("analyze_documents", self.current_language))
-        self.btn_view_doc.setText(self.translator.get_text("view_document", self.current_language))
-        self.btn_export_analysis.setText(self.translator.get_text("export_analysis", self.current_language))
+        button_keys = [
+            (self.btn_select, "select_folder"),
+            (self.btn_view, "view_folder"),
+            (self.btn_start, "start"),
+            (self.btn_ai, "ai_mode"),
+            (self.btn_document_ai, "document_ai_mode"),
+            (self.btn_undo, "undo"),
+            (self.btn_save_settings, "save_settings"),
+            (self.btn_analyze_documents, "analyze_documents"),
+            (self.btn_view_doc, "view_document"),
+            (self.btn_export_analysis, "export_analysis"),
+            (self.cb_subfolders, "scan_subfolders"),
+            (self.cb_empty_folders, "delete_empty"),
+            (self.cb_backup, "create_backup"),
+            (self.cb_ai_enabled, "ai_enabled"),
+            (self.cb_document_ai_enabled, "document_ai_enabled"),
+            (self.cb_multi_object, "multi_object"),
+            (self.cb_system_optimization, "system_optimization")
+        ]
+        for widget, key in button_keys:
+            widget.setText(self.translate(key))
+        
+        self.cb_system_optimization.setToolTip(self.translate("system_optimization_tooltip"))
         
         # Sekme metinleri
-        self.tab_widget.setTabText(0, self.translator.get_text("main", self.current_language))
-        self.tab_widget.setTabText(1, self.translator.get_text("documents", self.current_language))
-        self.tab_widget.setTabText(2, self.translator.get_text("stats", self.current_language))
-        self.tab_widget.setTabText(3, self.translator.get_text("settings", self.current_language))
-        
-        # CheckBox metinleri
-        self.cb_subfolders.setText(self.translator.get_text("scan_subfolders", self.current_language))
-        self.cb_empty_folders.setText(self.translator.get_text("delete_empty", self.current_language))
-        self.cb_backup.setText(self.translator.get_text("create_backup", self.current_language))
-        self.cb_ai_enabled.setText(self.translator.get_text("ai_enabled", self.current_language))
-        self.cb_document_ai_enabled.setText(self.translator.get_text("document_ai_enabled", self.current_language))
-        self.cb_multi_object.setText(self.translator.get_text("multi_object", self.current_language))
-        self.cb_system_optimization.setText(self.translator.get_text("system_optimization", self.current_language))
-        self.cb_system_optimization.setToolTip(self.translator.get_text("system_optimization_tooltip", self.current_language))
+        for index, key in enumerate(["main", "documents", "stats", "settings"]):
+            self.tab_widget.setTabText(index, self.translate(key))
         
         # GroupBox başlıkları
-        self.folder_group.setTitle(self.translator.get_text("folder_selection", self.current_language))
-        self.options_group.setTitle(self.translator.get_text("options", self.current_language))
-        self.ai_group.setTitle(self.translator.get_text("ai_results", self.current_language))
-        self.file_group.setTitle(self.translator.get_text("file_history", self.current_language))
-        self.general_group.setTitle(self.translator.get_text("general_settings", self.current_language))
-        self.ai_settings_group.setTitle(self.translator.get_text("ai_settings", self.current_language))
-        self.document_settings_group.setTitle(self.translator.get_text("document_settings", self.current_language))
+        group_keys = [
+            (self.folder_group, "folder_selection"),
+            (self.options_group, "options"),
+            (self.ai_group, "ai_results"),
+            (self.file_group, "file_history"),
+            (self.general_group, "general_settings"),
+            (self.ai_settings_group, "ai_settings"),
+            (self.document_settings_group, "document_settings")
+        ]
+        for group, key in group_keys:
+            group.setTitle(self.translate(key))
         
         # Statik GroupBox başlıkları
-        if self.current_language == "tr":
-            self.stats_group.setTitle("İstatistikler")
-            self.category_group.setTitle("Kategori Dağılımı")
-            self.document_category_group.setTitle("Doküman Kategorileri")
-            self.objects_group.setTitle("Tespit Edilen Nesneler")
-        else:
-            self.stats_group.setTitle("Statistics")
-            self.category_group.setTitle("Category Distribution")
-            self.document_category_group.setTitle("Document Categories")
-            self.objects_group.setTitle("Detected Objects")
+        self.stats_group.setTitle(self.localize("İstatistikler", "Statistics"))
+        self.category_group.setTitle(self.localize("Kategori Dağılımı", "Category Distribution"))
+        self.document_category_group.setTitle(self.localize("Doküman Kategorileri",
+                                                            "Document Categories"))
+        self.objects_group.setTitle(self.localize("Tespit Edilen Nesneler", "Detected Objects"))
         
         # Etiket metinleri
-        self.lang_label.setText(f"{self.translator.get_text('language', self.current_language)}:")
-        self.theme_label.setText(f"{self.translator.get_text('theme', self.current_language)}:")
-        self.thread_label.setText(f"{self.translator.get_text('thread_count', self.current_language)}:")
-        self.threshold_label.setText(f"{self.translator.get_text('object_threshold', self.current_language)}:")
-        self.max_objects_label.setText(f"{self.translator.get_text('max_objects', self.current_language)}:")
+        label_keys = [
+            (self.lang_label, "language"),
+            (self.theme_label, "theme"),
+            (self.thread_label, "thread_count"),
+            (self.threshold_label, "object_threshold"),
+            (self.max_objects_label, "max_objects")
+        ]
+        for label, key in label_keys:
+            label.setText(f"{self.translate(key)}:")
         
         # Thread bilgi metni
-        self.thread_info_label.setText(self.translator.get_text("thread_info", self.current_language))
+        self.thread_info_label.setText(self.translate("thread_info"))
         
         # Placeholder metinleri
-        if self.current_language == "tr":
-            placeholder_text = "AI analiz sonuçları burada gösterilecek..."
-            folder_text = "Henüz klasör seçilmedi"
-            doc_summary_placeholder = "Doküman özeti burada gösterilecek..."
-            doc_metadata_placeholder = "Metadata bilgileri burada gösterilecek..."
-            doc_preview_placeholder = "Metin önizlemesi burada gösterilecek..."
-            doc_stats_placeholder = "Analiz istatistikleri burada gösterilecek..."
-        else:
-            placeholder_text = "AI analysis results will be shown here..."
-            folder_text = "No folder selected yet"
-            doc_summary_placeholder = "Document summary will be shown here..."
-            doc_metadata_placeholder = "Metadata information will be shown here..."
-            doc_preview_placeholder = "Text preview will be shown here..."
-            doc_stats_placeholder = "Analysis statistics will be shown here..."
+        self.folder_label.setText(self.localize("Henüz klasör seçilmedi", "No folder selected yet"))
         
-        self.ai_results_text.setPlaceholderText(placeholder_text)
-        self.folder_label.setText(folder_text)
-        self.doc_summary_text.setPlaceholderText(doc_summary_placeholder)
-        self.doc_metadata_text.setPlaceholderText(doc_metadata_placeholder)
-        self.doc_preview_text.setPlaceholderText(doc_preview_placeholder)
-        self.doc_stats_text.setPlaceholderText(doc_stats_placeholder)
+        placeholders = [
+            (self.ai_results_text, "AI analiz sonuçları burada gösterilecek...",
+             "AI analysis results will be shown here..."),
+            (self.doc_summary_text, "Doküman özeti burada gösterilecek...",
+             "Document summary will be shown here..."),
+            (self.doc_metadata_text, "Metadata bilgileri burada gösterilecek...",
+             "Metadata information will be shown here..."),
+            (self.doc_preview_text, "Metin önizlemesi burada gösterilecek...",
+             "Text preview will be shown here..."),
+            (self.doc_stats_text, "Analiz istatistikleri burada gösterilecek...",
+             "Analysis statistics will be shown here...")
+        ]
+        for widget, turkish, english in placeholders:
+            widget.setPlaceholderText(self.localize(turkish, english))
         
         # Statü çubuğu
-        self.statusBar().showMessage("Hazır" if self.current_language == "tr" else "Ready")
+        self.statusBar().showMessage(self.localize("Hazır", "Ready"))
 
 # ==================== APPLICATION ENTRY ====================
 
