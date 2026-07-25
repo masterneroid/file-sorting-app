@@ -82,6 +82,40 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QUrl, Signal, QObject, QThread, QTimer
 from PySide6.QtGui import QDesktopServices, QFont, QIcon, QTextCursor
 
+# ==================== PATH SAFETY ====================
+
+_UNSAFE_PATH_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_path_component(name: str, fallback: str = "Diger") -> str:
+    """Tek bir klasor adini guvenli hale getirir (path traversal engellenir)."""
+    if not name or not isinstance(name, str):
+        return fallback
+
+    cleaned = _UNSAFE_PATH_CHARS.sub("_", name).strip().strip(".").strip()
+
+    if not cleaned or cleaned in {".", ".."} or cleaned.upper() in _RESERVED_NAMES:
+        return fallback
+
+    return cleaned[:100]
+
+
+def is_within_directory(base: str, target: str) -> bool:
+    """target yolunun base dizini icinde kaldigini dogrular."""
+    try:
+        base_real = os.path.realpath(base)
+        target_real = os.path.realpath(target)
+    except OSError:
+        return False
+
+    return os.path.commonpath([base_real]) == os.path.commonpath([base_real, target_real])
+
+
 # ==================== DOCUMENT ANALYZER ====================
 
 class DocumentAnalyzer:
@@ -502,17 +536,15 @@ class DocumentAnalyzer:
     
     def create_category_structure(self, base_path, category):
         """Kategori klasörünü fiziksel olarak oluşturur ve yolu döndürür."""
-        import os # Hata almamak için fonksiyon içinde de tanımlayabiliriz
-        target_dir = os.path.join(base_path, category)
+        target_dir = os.path.join(base_path, sanitize_path_component(category))
+        if not is_within_directory(base_path, target_dir):
+            raise ValueError(f"Güvensiz kategori yolu: {category}")
         if not os.path.exists(target_dir):
             os.makedirs(target_dir, exist_ok=True)
         return target_dir
 
     def organize_file(self, source_file, category, output_root):
         """Dosyayı fiziksel olarak kategorisine taşır."""
-        import os
-        import shutil
-        import time
         try:
             target_dir = self.create_category_structure(output_root, category)
             filename = os.path.basename(source_file)
@@ -1006,8 +1038,18 @@ class ConfigManager:
             if os.path.exists(self.config_file):
                 with open(self.config_file, 'r', encoding='utf-8') as f:
                     loaded = json.load(f)
+                    if not isinstance(loaded, dict):
+                        logging.error("Config dosyası geçersiz, varsayılanlar kullanılıyor")
+                        return self.default_config.copy()
+                    
                     config = self.default_config.copy()
-                    config.update(loaded)
+                    for key, value in loaded.items():
+                        if key not in self.default_config:
+                            continue
+                        if type(value) is not type(self.default_config[key]):
+                            logging.warning(f"Config anahtarı yok sayıldı (tip uyumsuz): {key}")
+                            continue
+                        config[key] = value
                     return config
         except Exception as e:
             logging.error(f"Config yükleme hatası: {e}")
@@ -1376,14 +1418,19 @@ class OrganizerWorker(QThread):
         
         try:
             if self.include_subfolders:
-                for root, dirs, filenames in os.walk(self.source_folder):
-                    dirs[:] = [d for d in dirs if d not in ignore_patterns]
+                for root, dirs, filenames in os.walk(self.source_folder, followlinks=False):
+                    dirs[:] = [d for d in dirs
+                               if d not in ignore_patterns
+                               and not os.path.islink(os.path.join(root, d))]
                     
                     for filename in filenames:
                         if filename in ignore_patterns:
                             continue
                         
                         filepath = os.path.join(root, filename)
+                        if os.path.islink(filepath):
+                            self.stats["skipped_files"] += 1
+                            continue
                         try:
                             if os.path.getsize(filepath) > max_size:
                                 self.stats["skipped_files"] += 1
@@ -1397,6 +1444,9 @@ class OrganizerWorker(QThread):
                         continue
                     
                     itempath = os.path.join(self.source_folder, item)
+                    if os.path.islink(itempath):
+                        self.stats["skipped_files"] += 1
+                        continue
                     if os.path.isfile(itempath):
                         try:
                             if os.path.getsize(itempath) <= max_size:
@@ -1503,10 +1553,18 @@ class OrganizerWorker(QThread):
                     category, subcategory, detected_objects = self._determine_category(filepath)
                     target_category = category
                 
+                safe_category = sanitize_path_component(target_category, "Diğerleri")
                 if subcategory:
-                    target_dir = os.path.join(self.source_folder, target_category, subcategory)
+                    safe_subcategory = sanitize_path_component(subcategory, "Genel")
+                    target_dir = os.path.join(self.source_folder, safe_category, safe_subcategory)
                 else:
-                    target_dir = os.path.join(self.source_folder, target_category)
+                    safe_subcategory = ""
+                    target_dir = os.path.join(self.source_folder, safe_category)
+                
+                if not is_within_directory(self.source_folder, target_dir):
+                    raise ValueError(f"Güvensiz hedef klasör: {target_dir}")
+                
+                target_category, subcategory = safe_category, safe_subcategory
                 
                 os.makedirs(target_dir, exist_ok=True)
                 
@@ -1691,7 +1749,11 @@ class OrganizerWorker(QThread):
     
     def _move_file(self, old_path: str, target_dir: str, filename: str) -> Optional[str]:
         """Dosyayı taşı"""
+        filename = os.path.basename(filename)
         new_path = os.path.join(target_dir, filename)
+        
+        if not is_within_directory(target_dir, new_path):
+            raise Exception(f"Güvensiz dosya adı: {filename}")
         
         counter = 1
         name, ext = os.path.splitext(filename)
@@ -2842,13 +2904,27 @@ class DosyaDuzenleyici(QMainWindow):
             
             for move in movements:
                 try:
-                    if os.path.exists(move["new_path"]):
-                        old_dir = os.path.dirname(move["old_path"])
-                        os.makedirs(old_dir, exist_ok=True)
-                        shutil.move(move["new_path"], move["old_path"])
+                    new_path = move.get("new_path")
+                    old_path = move.get("old_path")
+                    if not isinstance(new_path, str) or not isinstance(old_path, str):
+                        continue
+                    
+                    # Log dosyası kullanıcı tarafından değiştirilmiş olabilir;
+                    # sadece seçili klasör içindeki yollara izin ver.
+                    if not (is_within_directory(self.selected_folder, new_path)
+                            and is_within_directory(self.selected_folder, old_path)):
+                        logging.warning(f"Geri alma atlandı (klasör dışı yol): {new_path} -> {old_path}")
+                        continue
+                    
+                    if os.path.exists(new_path) and not os.path.islink(new_path):
+                        if os.path.exists(old_path):
+                            logging.warning(f"Geri alma atlandı (hedef mevcut): {old_path}")
+                            continue
+                        os.makedirs(os.path.dirname(old_path), exist_ok=True)
+                        shutil.move(new_path, old_path)
                         success_count += 1
                 except Exception as e:
-                    logging.error(f"Geri alma hatası {move['new_path']}: {e}")
+                    logging.error(f"Geri alma hatası: {e}")
             
             if history:
                 with open(log_path, 'w', encoding='utf-8') as f:
