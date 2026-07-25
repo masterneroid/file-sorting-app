@@ -144,7 +144,7 @@ class DocumentAnalyzer:
             else:
                 logging.info("AI model kullanılamıyor, anahtar kelime analizi kullanılacak")
         except Exception as e:
-            logging.error(f"AI model başlatma hatası: {e}")
+            logging.exception(f"AI model başlatma hatası: {e}")
             self.initialized = False
     
     def extract_text_from_pdf(self, filepath):
@@ -182,14 +182,14 @@ class DocumentAnalyzer:
                         logging.debug(f"  Sayfa {i + 1} boş veya metin içermiyor")
                         
                 except Exception as page_error:
-                    logging.warning(f"  Sayfa {i + 1} okuma hatası: {page_error}")
+                    logging.warning(f"  Sayfa {i + 1} okuma hatası: {page_error}", exc_info=True)
                     continue
             
             logging.info(f"PDF okuma tamamlandı: {len(text)} karakter çıkarıldı")
             return text.strip()
             
         except Exception as e:
-            logging.error(f"PDF okuma hatası {filepath}: {e}")
+            logging.exception(f"PDF okuma hatası {filepath}: {e}")
             return ""
     
     def extract_text_from_docx(self, filepath):
@@ -218,7 +218,7 @@ class DocumentAnalyzer:
             
             return text.strip()
         except Exception as e:
-            logging.error(f"DOCX okuma hatası {filepath}: {e}")
+            logging.exception(f"DOCX okuma hatası {filepath}: {e}")
             return ""
     
     def extract_text_from_pptx(self, filepath):
@@ -241,7 +241,7 @@ class DocumentAnalyzer:
             
             return text.strip()
         except Exception as e:
-            logging.error(f"PPTX okuma hatası {filepath}: {e}")
+            logging.exception(f"PPTX okuma hatası {filepath}: {e}")
             return ""
     
     def extract_text_from_excel(self, filepath):
@@ -275,7 +275,7 @@ class DocumentAnalyzer:
                 
                 return text.strip()
             except Exception as e:
-                logging.error(f"Excel (.xlsx) okuma hatası {filepath}: {e}")
+                logging.exception(f"Excel (.xlsx) okuma hatası {filepath}: {e}")
                 return ""
         
         elif ext == '.xls':
@@ -306,7 +306,7 @@ class DocumentAnalyzer:
                 
                 return text.strip()
             except Exception as e:
-                logging.error(f"Excel (.xls) okuma hatası {filepath}: {e}")
+                logging.exception(f"Excel (.xls) okuma hatası {filepath}: {e}")
                 return ""
         
         return ""
@@ -321,10 +321,10 @@ class DocumentAnalyzer:
                 with open(filepath, 'r', encoding='latin-1') as f:
                     return f.read().strip()
             except Exception as e:
-                logging.error(f"TXT okuma hatası {filepath}: {e}")
+                logging.exception(f"TXT okuma hatası {filepath}: {e}")
                 return ""
         except Exception as e:
-            logging.error(f"TXT okuma hatası {filepath}: {e}")
+            logging.exception(f"TXT okuma hatası {filepath}: {e}")
             return ""
     
     def extract_text(self, filepath):
@@ -386,8 +386,8 @@ class DocumentAnalyzer:
             return main_category, related, summary
             
         except Exception as e:
-            logging.error(f"İçerik analiz hatası: {e}")
-            return "Diğer_Belgeler", [], "Analiz hatası"
+            logging.exception(f"İçerik analiz hatası: {e}")
+            return "Diğer_Belgeler", [], f"Analiz hatası: {e}"
     
     def _keyword_analysis(self, text):
         """Anahtar kelime analizi ile kategori tespiti"""
@@ -439,7 +439,7 @@ class DocumentAnalyzer:
             return categories
             
         except Exception as e:
-            logging.error(f"AI analiz hatası: {e}")
+            logging.exception(f"AI analiz hatası: {e}")
             return []
     
     def _create_summary(self, text, max_length=150):
@@ -470,7 +470,7 @@ class DocumentAnalyzer:
             return summary
             
         except Exception as e:
-            logging.error(f"Özet oluşturma hatası: {e}")
+            logging.exception(f"Özet oluşturma hatası: {e}")
             return text[:100] + '...'
     
     def extract_metadata(self, filepath, text):
@@ -496,13 +496,11 @@ class DocumentAnalyzer:
             return metadata
             
         except Exception as e:
-            logging.error(f"Metadata çıkarma hatası: {e}")
+            logging.exception(f"Metadata çıkarma hatası: {e}")
             return {}
-        # ... extract_metadata fonksiyonunun bittiği yerden itibaren ...
     
     def create_category_structure(self, base_path, category):
         """Kategori klasörünü fiziksel olarak oluşturur ve yolu döndürür."""
-        import os # Hata almamak için fonksiyon içinde de tanımlayabiliriz
         target_dir = os.path.join(base_path, category)
         if not os.path.exists(target_dir):
             os.makedirs(target_dir, exist_ok=True)
@@ -510,9 +508,6 @@ class DocumentAnalyzer:
 
     def organize_file(self, source_file, category, output_root):
         """Dosyayı fiziksel olarak kategorisine taşır."""
-        import os
-        import shutil
-        import time
         try:
             target_dir = self.create_category_structure(output_root, category)
             filename = os.path.basename(source_file)
@@ -526,6 +521,7 @@ class DocumentAnalyzer:
             shutil.copy2(source_file, dest_path)
             return True, dest_path
         except Exception as e:
+            logging.exception(f"Dosya taşıma hatası {source_file} -> {category}: {e}")
             return False, str(e)
       
         
@@ -954,6 +950,7 @@ class ConfigManager:
     
     def __init__(self, config_file="ayarlar.json"):
         self.config_file = config_file
+        self.last_error: Optional[str] = None
         self.default_config = {
             "kategoriler": {
                 "Görseller": [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".svg", ".webp", ".tiff", ".ico"],
@@ -1002,6 +999,7 @@ class ConfigManager:
     
     def load_config(self) -> dict:
         """Yapılandırmayı yükle"""
+        self.last_error = None
         try:
             if os.path.exists(self.config_file):
                 with open(self.config_file, 'r', encoding='utf-8') as f:
@@ -1009,17 +1007,24 @@ class ConfigManager:
                     config = self.default_config.copy()
                     config.update(loaded)
                     return config
-        except Exception as e:
-            logging.error(f"Config yükleme hatası: {e}")
+        except (OSError, ValueError) as e:
+            self.last_error = str(e)
+            logging.exception(
+                f"Config yükleme hatası ({self.config_file}), varsayılan ayarlar kullanılıyor: {e}"
+            )
         return self.default_config.copy()
     
-    def save_config(self, config: dict):
-        """Yapılandırmayı kaydet"""
+    def save_config(self, config: dict) -> bool:
+        """Yapılandırmayı kaydet. Başarılıysa True, aksi halde False döner."""
+        self.last_error = None
         try:
             with open(self.config_file, 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=4, ensure_ascii=False)
-        except Exception as e:
-            logging.error(f"Config kaydetme hatası: {e}")
+            return True
+        except (OSError, TypeError, ValueError) as e:
+            self.last_error = str(e)
+            logging.exception(f"Config kaydetme hatası ({self.config_file}): {e}")
+            return False
 
 class Translator:
     """Çoklu dil desteği için sınıf"""
@@ -1248,6 +1253,8 @@ class OrganizerWorker(QThread):
             self.signals.finished.emit(True, self.stats)
             
         except Exception as e:
+            logging.exception(f"Kritik hata: {e}")
+            self.stats["errors"].append(f"Kritik hata: {e}")
             self.signals.error.emit(f"Kritik hata: {str(e)}")
             self.signals.finished.emit(False, self.stats)
     
@@ -1271,7 +1278,8 @@ class OrganizerWorker(QThread):
             logging.info(f"Sistem bilgisi: {info}")
             
         except Exception as e:
-            logging.error(f"Sistem bilgisi alma hatası: {e}")
+            logging.exception(f"Sistem bilgisi alma hatası: {e}")
+            self.signals.system_info.emit(f"Sistem bilgisi alınamadı: {e}")
     
     def _optimize_thread_count(self, total_files: int, requested_threads: int) -> int:
         """Thread sayısını optimize et"""
@@ -1354,7 +1362,10 @@ class OrganizerWorker(QThread):
             return optimal_threads
             
         except Exception as e:
-            logging.error(f"Thread optimizasyon hatası: {e}")
+            logging.exception(f"Thread optimizasyon hatası: {e}")
+            self.signals.status.emit(
+                f"Thread optimizasyonu başarısız ({e}), güvenli değer kullanılıyor"
+            )
             # Hata durumunda güvenli değer
             return min(requested_threads, 4)
     
@@ -1365,8 +1376,16 @@ class OrganizerWorker(QThread):
             self.ai_pipeline = pipeline("image-to-text", 
                                       model=self.config.get("ai_model", "Salesforce/blip-image-captioning-base"))
         except Exception as e:
+            logging.exception(f"AI Model yüklenemedi: {e}")
+            self.stats["errors"].append(f"AI Model yüklenemedi: {e}")
             self.signals.error.emit(f"AI Model yüklenemedi: {str(e)}")
             self.ai_pipeline = None
+    
+    def _walk_error(self, error: OSError):
+        """os.walk sırasında erişilemeyen klasörleri raporla"""
+        logging.warning(f"Klasör taranamadı {getattr(error, 'filename', '?')}: {error}")
+        with self.lock:
+            self.stats["errors"].append(f"Klasör taranamadı {getattr(error, 'filename', '?')}: {error}")
     
     def _collect_files(self) -> List[str]:
         """Dosyaları topla"""
@@ -1376,7 +1395,7 @@ class OrganizerWorker(QThread):
         
         try:
             if self.include_subfolders:
-                for root, dirs, filenames in os.walk(self.source_folder):
+                for root, dirs, filenames in os.walk(self.source_folder, onerror=self._walk_error):
                     dirs[:] = [d for d in dirs if d not in ignore_patterns]
                     
                     for filename in filenames:
@@ -1389,7 +1408,9 @@ class OrganizerWorker(QThread):
                                 self.stats["skipped_files"] += 1
                                 continue
                             files.append(filepath)
-                        except OSError:
+                        except OSError as e:
+                            logging.warning(f"Dosya okunamadı, atlandı {filepath}: {e}")
+                            self.stats["errors"].append(f"{filepath}: {e}")
                             self.stats["skipped_files"] += 1
             else:
                 for item in os.listdir(self.source_folder):
@@ -1403,11 +1424,15 @@ class OrganizerWorker(QThread):
                                 files.append(itempath)
                             else:
                                 self.stats["skipped_files"] += 1
-                        except OSError:
+                        except OSError as e:
+                            logging.warning(f"Dosya okunamadı, atlandı {itempath}: {e}")
+                            self.stats["errors"].append(f"{itempath}: {e}")
                             self.stats["skipped_files"] += 1
             
             return files
-        except Exception as e:
+        except OSError as e:
+            logging.exception(f"Dosya toplama hatası: {e}")
+            self.stats["errors"].append(f"Dosya toplama hatası: {e}")
             self.signals.error.emit(f"Dosya toplama hatası: {str(e)}")
             return []
     
@@ -1429,7 +1454,8 @@ class OrganizerWorker(QThread):
                     warning_msg = (f"Sistem optimizasyonu: "
                                   f"{self.thread_count} thread → {optimal_threads} thread "
                                   f"(CPU: {cpu_count} thread, %{reduction_percent} azaltma)")
-                except:
+                except Exception as e:
+                    logging.warning(f"CPU bilgisi alınamadı: {e}", exc_info=True)
                     warning_msg = f"Sistem optimizasyonu: Thread sayısı {optimal_threads}'a düşürüldü"
             else:
                 warning_msg = f"Dosya sayısı az: Thread sayısı {optimal_threads}'a düşürüldü"
@@ -1460,8 +1486,11 @@ class OrganizerWorker(QThread):
             # Tüm thread'lerin bitmesini bekle
             for future in concurrent.futures.as_completed(futures):
                 try:
-                    result = future.result()
+                    future.result()
                 except Exception as e:
+                    logging.exception(f"Thread hatası: {e}")
+                    with self.lock:
+                        self.stats["errors"].append(f"Thread hatası: {e}")
                     self.signals.error.emit(f"Thread hatası: {str(e)}")
         
         # Tüm işlemler bitti, istatistikleri güncelle
@@ -1470,8 +1499,8 @@ class OrganizerWorker(QThread):
     def _process_file_chunk(self, file_chunk: List[str], total_files: int, start_index: int):
         """Dosya grubunu işle"""
         for i, filepath in enumerate(file_chunk):
+            filename = os.path.basename(filepath)
             try:
-                filename = os.path.basename(filepath)
                 ext = os.path.splitext(filename)[1].lower()
                 
                 # İlerleme durumunu güncelle
@@ -1541,6 +1570,7 @@ class OrganizerWorker(QThread):
                     
             except Exception as e:
                 error_msg = f"{filename}: {str(e)}"
+                logging.exception(f"Dosya işleme hatası {filepath}: {e}")
                 with self.lock:
                     self.stats["errors"].append(error_msg)
                     self.stats["skipped_files"] += 1
@@ -1600,7 +1630,9 @@ class OrganizerWorker(QThread):
             return category, subcategory, []
             
         except Exception as e:
-            logging.error(f"Doküman analiz hatası {filepath}: {e}")
+            logging.exception(f"Doküman analiz hatası {filepath}: {e}")
+            with self.lock:
+                self.stats["errors"].append(f"{os.path.basename(filepath)}: doküman analizi başarısız ({e})")
             return "Belgeler", "", []
     
     def _ai_analyze(self, filepath: str) -> Tuple[str, List[str]]:
@@ -1615,7 +1647,9 @@ class OrganizerWorker(QThread):
                 
                 return category, detected_objects
         except Exception as e:
-            logging.error(f"AI analiz hatası {filepath}: {e}")
+            logging.exception(f"AI analiz hatası {filepath}: {e}")
+            with self.lock:
+                self.stats["errors"].append(f"{os.path.basename(filepath)}: AI analizi başarısız ({e})")
         
         return "Bilinmeyen", []
     
@@ -1702,22 +1736,23 @@ class OrganizerWorker(QThread):
         try:
             shutil.move(old_path, new_path)
             return new_path
-        except Exception as e:
-            raise Exception(f"Taşıma hatası: {str(e)}")
+        except OSError as e:
+            raise OSError(f"Taşıma hatası ({old_path} -> {new_path}): {e}") from e
     
     def _clean_empty_folders(self):
         """Boş klasörleri temizle"""
         try:
-            for root, dirs, files in os.walk(self.source_folder, topdown=False):
+            for root, dirs, files in os.walk(self.source_folder, topdown=False, onerror=self._walk_error):
                 for dir_name in dirs:
                     dir_path = os.path.join(root, dir_name)
                     try:
                         if not os.listdir(dir_path):
                             os.rmdir(dir_path)
-                    except OSError:
-                        pass
-        except Exception as e:
-            logging.error(f"Boş klasör temizleme hatası: {e}")
+                    except OSError as e:
+                        logging.warning(f"Boş klasör silinemedi {dir_path}: {e}")
+        except OSError as e:
+            logging.exception(f"Boş klasör temizleme hatası: {e}")
+            self.stats["errors"].append(f"Boş klasör temizleme hatası: {e}")
     
     def _save_log(self):
         """İşlem log'unu kaydet"""
@@ -1754,8 +1789,12 @@ class OrganizerWorker(QThread):
             with open(log_path, 'w', encoding='utf-8') as f:
                 json.dump(existing_logs, f, indent=4, ensure_ascii=False)
                 
-        except Exception as e:
-            logging.error(f"Log kaydetme hatası: {e}")
+        except (OSError, ValueError) as e:
+            logging.exception(f"Log kaydetme hatası ({log_path}): {e}")
+            self.stats["errors"].append(f"İşlem geçmişi kaydedilemedi: {e}")
+            self.signals.error.emit(
+                f"İşlem geçmişi kaydedilemedi, geri alma kullanılamayabilir: {e}"
+            )
     
     def _calculate_statistics(self):
         """İstatistikleri hesapla"""
@@ -1764,10 +1803,11 @@ class OrganizerWorker(QThread):
         
         folder_count = 0
         try:
-            for root, dirs, files in os.walk(self.source_folder):
+            for root, dirs, files in os.walk(self.source_folder, onerror=self._walk_error):
                 folder_count += len(dirs)
-        except:
-            pass
+        except OSError as e:
+            logging.exception(f"Klasör sayımı hatası: {e}")
+            self.stats["errors"].append(f"Klasör sayımı hatası: {e}")
         
         self.stats["created_folders"] = folder_count
         
@@ -1790,6 +1830,7 @@ class DocumentAnalysisWorker(QThread):
         self.config = {}
         self.analyzer = None
         self.results = []
+        self.errors = []
     
     def setup(self, files: List[str], config: dict):
         """Worker'ı ayarla"""
@@ -1797,6 +1838,7 @@ class DocumentAnalysisWorker(QThread):
         self.config = config
         self.analyzer = DocumentAnalyzer(config)
         self.results = []
+        self.errors = []
     
     def run(self):
         """Doküman analizini çalıştır"""
@@ -1846,14 +1888,26 @@ class DocumentAnalysisWorker(QThread):
                         self.signals.status.emit(f"Analiz ediliyor: {i + 1}/{total} doküman")
                     
                 except Exception as e:
-                    logging.error(f"Doküman analiz hatası {filepath}: {e}")
+                    logging.exception(f"Doküman analiz hatası {filepath}: {e}")
+                    self.errors.append(f"{os.path.basename(filepath)}: {e}")
+            
+            if self.errors:
+                self.signals.status.emit(
+                    f"{len(self.errors)} doküman analiz edilemedi (ayrıntılar log dosyasında)"
+                )
             
             # Tamamlandı sinyali
-            self.signals.finished.emit(True, {"total_analyzed": len(self.results), "results": self.results})
+            self.signals.finished.emit(True, {
+                "total_analyzed": len(self.results),
+                "results": self.results,
+                "errors": self.errors
+            })
             
         except Exception as e:
+            logging.exception(f"Doküman analiz hatası: {e}")
+            self.errors.append(str(e))
             self.signals.error.emit(f"Doküman analiz hatası: {str(e)}")
-            self.signals.finished.emit(False, {})
+            self.signals.finished.emit(False, {"errors": self.errors})
 
 # ==================== MAIN WINDOW ====================
 
@@ -1882,15 +1936,24 @@ class DosyaDuzenleyici(QMainWindow):
     
     def setup_logging(self):
         """Loglama sistemini kur"""
+        handlers = [logging.StreamHandler()]
+        file_handler_error = None
+        try:
+            handlers.insert(0, logging.FileHandler('dosya_duzenleyici.log', encoding='utf-8'))
+        except OSError as e:
+            file_handler_error = e
+        
         logging.basicConfig(
             level=logging.INFO,
             format='%(asctime)s - %(levelname)s - %(message)s',
-            handlers=[
-                logging.FileHandler('dosya_duzenleyici.log', encoding='utf-8'),
-                logging.StreamHandler()
-            ]
+            handlers=handlers
         )
         self.logger = logging.getLogger(__name__)
+        
+        if file_handler_error:
+            self.logger.warning(
+                f"Log dosyası açılamadı, sadece konsola yazılacak: {file_handler_error}"
+            )
     
     def init_ui(self):
         """Kullanıcı arayüzünü başlat"""
@@ -2513,10 +2576,27 @@ class DosyaDuzenleyici(QMainWindow):
                         self.tab_widget.setCurrentIndex(3)  # Ayarlar sekmesine git
                         return
             except Exception as e:
-                logging.error(f"Sistem kontrol hatası: {e}")
+                logging.exception(f"Sistem kontrol hatası: {e}")
         
         if self.cb_backup.isChecked():
-            self.create_backup()
+            backup_dir, backup_error = self.create_backup()
+            if backup_error:
+                if self.current_language == "tr":
+                    backup_msg = (f"Yedek oluşturulamadı:\n{backup_error}\n\n"
+                                  f"Yedek olmadan devam etmek istiyor musunuz?")
+                    backup_title = "Yedekleme Hatası"
+                else:
+                    backup_msg = (f"Backup could not be created:\n{backup_error}\n\n"
+                                  f"Do you want to continue without a backup?")
+                    backup_title = "Backup Error"
+                
+                reply = QMessageBox.question(
+                    self, backup_title, backup_msg,
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No
+                )
+                if reply == QMessageBox.No:
+                    return
         
         self.worker_thread = OrganizerWorker()
         self.worker_thread.setup(
@@ -2570,7 +2650,11 @@ class DosyaDuzenleyici(QMainWindow):
         doc_files = []
         doc_extensions = ['.pdf', '.docx', '.pptx', '.xlsx', '.xls', '.txt', '.md']
         
-        for root, dirs, files in os.walk(self.selected_folder):
+        def walk_error(error: OSError):
+            logging.warning(f"Klasör taranamadı {getattr(error, 'filename', '?')}: {error}")
+            self.status_label.setText(f"Klasör taranamadı: {error}")
+        
+        for root, dirs, files in os.walk(self.selected_folder, onerror=walk_error):
             for filename in files:
                 ext = os.path.splitext(filename)[1].lower()
                 if ext in doc_extensions:
@@ -2601,6 +2685,8 @@ class DosyaDuzenleyici(QMainWindow):
         """Doküman analizi tamamlandığında"""
         self.progress_bar.setVisible(False)
         
+        errors = result.get("errors", [])
+        
         if success:
             self.document_results = result.get("results", [])
             total = result.get("total_analyzed", 0)
@@ -2608,13 +2694,22 @@ class DosyaDuzenleyici(QMainWindow):
             # İstatistikleri güncelle
             self.update_document_stats()
             
-            self.status_label.setText(f"✓ {total} doküman analiz edildi!")
+            status_text = f"✓ {total} doküman analiz edildi!"
+            if errors:
+                status_text += f" ({len(errors)} doküman analiz edilemedi)"
+            self.status_label.setText(status_text)
             self.btn_export_analysis.setEnabled(len(self.document_results) > 0)
             
             # Doküman sekmesine geç
             self.tab_widget.setCurrentIndex(1)
         else:
             self.status_label.setText("✗ Doküman analizinde hata oluştu!")
+        
+        if errors:
+            self.show_error_details(
+                "Doküman Analizi Hataları" if self.current_language == "tr" else "Document Analysis Errors",
+                errors
+            )
     
     def update_document_tree(self, filename: str, category: str, summary: str, metadata: str):
         """Doküman ağacını güncelle"""
@@ -2632,11 +2727,17 @@ class DosyaDuzenleyici(QMainWindow):
             else:
                 size_str = f"{size:.1f} GB"
             
+        except (ValueError, TypeError) as e:
+            # Metadata bozuksa satırı sessizce düşürme; boyutsuz olarak göster
+            logging.exception(f"Doküman metadata'ı okunamadı ({filename}): {e}")
+            size_str = "?"
+        
+        try:
             item = QTreeWidgetItem([filename, category, summary[:100] + "..." if len(summary) > 100 else summary, size_str])
             self.doc_tree.addTopLevelItem(item)
-            
         except Exception as e:
-            logging.error(f"Doküman ağacı güncelleme hatası: {e}")
+            logging.exception(f"Doküman ağacı güncelleme hatası: {e}")
+            self.status_label.setText(f"Doküman listesi güncellenemedi: {e}")
     
     def update_document_stats(self):
         """Doküman istatistiklerini güncelle"""
@@ -2749,7 +2850,8 @@ class DosyaDuzenleyici(QMainWindow):
                 
                 QMessageBox.information(self, "Başarılı", f"Analiz sonuçları kaydedildi: {file_path}")
                 
-            except Exception as e:
+            except (OSError, ValueError, KeyError) as e:
+                self.logger.exception(f"Analiz dışa aktarma hatası ({file_path}): {e}")
                 QMessageBox.critical(self, "Hata", f"Dosya kaydetme hatası: {str(e)}")
     
     def update_document_analysis(self, filename: str, category: str, summary: str, metadata: str):
@@ -2773,6 +2875,8 @@ class DosyaDuzenleyici(QMainWindow):
         self.btn_document_ai.setEnabled(True)
         self.check_log_file()
         
+        errors = stats.get("errors", [])
+        
         if success:
             requested_threads = stats.get("requested_threads", stats.get("thread_count_used", 1))
             actual_threads = stats.get("thread_count_used", 1)
@@ -2793,6 +2897,12 @@ class DosyaDuzenleyici(QMainWindow):
             else:
                 status_text = f"✓ Operation completed successfully!{thread_info}"
             
+            if errors:
+                if self.current_language == "tr":
+                    status_text += f" - {len(errors)} dosya işlenemedi"
+                else:
+                    status_text += f" - {len(errors)} file(s) failed"
+            
             self.status_label.setText(status_text)
             self.update_statistics_display(stats)
             self.logger.info(f"İşlem tamamlandı: {stats}")
@@ -2802,6 +2912,31 @@ class DosyaDuzenleyici(QMainWindow):
                 self.status_label.setText("✗ İşlem sırasında hata oluştu!")
             else:
                 self.status_label.setText("✗ An error occurred during operation!")
+        
+        if errors:
+            self.show_error_details(
+                "İşlem Hataları" if self.current_language == "tr" else "Operation Errors",
+                errors
+            )
+    
+    def show_error_details(self, title: str, errors: List[str]):
+        """Biriken hataları kullanıcıya detaylı olarak göster"""
+        if not errors:
+            return
+        
+        if self.current_language == "tr":
+            summary = f"{len(errors)} işlem başarısız oldu."
+            detail_hint = "Tüm ayrıntılar dosya_duzenleyici.log dosyasında."
+        else:
+            summary = f"{len(errors)} operation(s) failed."
+            detail_hint = "Full details are in dosya_duzenleyici.log."
+        
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(title)
+        box.setText(f"{summary}\n{detail_hint}")
+        box.setDetailedText("\n".join(errors))
+        box.exec()
     
     def check_log_file(self):
         """Log dosyasını kontrol et"""
@@ -2817,8 +2952,14 @@ class DosyaDuzenleyici(QMainWindow):
                     undo_text = self.translator.get_text('undo', self.current_language)
                     self.btn_undo.setText(f"{undo_text} ({count})")
                     self.btn_undo.setEnabled(count > 0)
-            except:
+            except (OSError, ValueError) as e:
+                self.logger.exception(f"İşlem geçmişi okunamadı ({log_path}): {e}")
                 self.btn_undo.setEnabled(False)
+                self.status_label.setText(
+                    f"İşlem geçmişi okunamadı, geri alma devre dışı: {e}"
+                    if self.current_language == "tr"
+                    else f"History could not be read, undo disabled: {e}"
+                )
         else:
             self.btn_undo.setText(self.translator.get_text("undo", self.current_language))
             self.btn_undo.setEnabled(False)
@@ -2839,6 +2980,8 @@ class DosyaDuzenleyici(QMainWindow):
             last_operation = history.pop()
             movements = last_operation.get("movements", [])
             success_count = 0
+            failed_movements = []
+            errors = []
             
             for move in movements:
                 try:
@@ -2847,53 +2990,77 @@ class DosyaDuzenleyici(QMainWindow):
                         os.makedirs(old_dir, exist_ok=True)
                         shutil.move(move["new_path"], move["old_path"])
                         success_count += 1
-                except Exception as e:
-                    logging.error(f"Geri alma hatası {move['new_path']}: {e}")
+                except (OSError, KeyError) as e:
+                    self.logger.exception(f"Geri alma hatası {move.get('new_path')}: {e}")
+                    failed_movements.append(move)
+                    errors.append(f"{move.get('new_path', '?')}: {e}")
+            
+            # Geri alınamayan taşımaları geçmişte tut ki tekrar denenebilsin
+            if failed_movements:
+                retry_entry = dict(last_operation)
+                retry_entry["movements"] = failed_movements
+                history.append(retry_entry)
             
             if history:
                 with open(log_path, 'w', encoding='utf-8') as f:
-                    json.dump(history, f, indent=4)
+                    json.dump(history, f, indent=4, ensure_ascii=False)
             else:
                 os.remove(log_path)
             
             if self.current_language == "tr":
                 success_msg = f"✓ {success_count} dosya geri alındı!"
+                if errors:
+                    success_msg += f" ({len(errors)} dosya geri alınamadı)"
             else:
                 success_msg = f"✓ {success_count} files restored!"
+                if errors:
+                    success_msg += f" ({len(errors)} files could not be restored)"
             self.status_label.setText(success_msg)
             self.check_log_file()
             self.file_list.clear()
             self.ai_results_text.clear()
             
-        except Exception as e:
+            if errors:
+                self.show_error_details(
+                    "Geri Alma Hataları" if self.current_language == "tr" else "Restore Errors",
+                    errors
+                )
+            
+        except (OSError, ValueError) as e:
             if self.current_language == "tr":
                 error_msg = f"Geri alma hatası: {str(e)}"
             else:
                 error_msg = f"Restore error: {str(e)}"
             QMessageBox.critical(self, "Hata" if self.current_language == "tr" else "Error", error_msg)
-            self.logger.error(f"Geri alma hatası: {e}")
+            self.logger.exception(f"Geri alma hatası: {e}")
     
-    def create_backup(self):
-        """Yedek oluştur"""
+    def create_backup(self) -> Tuple[Optional[str], Optional[str]]:
+        """Yedek oluştur. (yedek_klasörü, hata_mesajı) döner."""
         try:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             backup_dir = os.path.join(self.selected_folder, f"backup_{timestamp}")
             
-            if not os.path.exists(backup_dir):
-                os.makedirs(backup_dir)
-                
-                for item in os.listdir(self.selected_folder):
-                    item_path = os.path.join(self.selected_folder, item)
-                    if os.path.isfile(item_path) and not item.startswith(".") and not item.startswith("backup_"):
-                        try:
-                            shutil.copy2(item_path, os.path.join(backup_dir, item))
-                        except Exception as e:
-                            logging.warning(f"Yedekleme sırasında {item} kopyalanamadı: {e}")
-                
-                self.logger.info(f"Yedek oluşturuldu: {backup_dir}")
-                
-        except Exception as e:
-            self.logger.error(f"Yedek oluşturma hatası: {e}")
+            os.makedirs(backup_dir, exist_ok=True)
+            
+            failed_items = []
+            for item in os.listdir(self.selected_folder):
+                item_path = os.path.join(self.selected_folder, item)
+                if os.path.isfile(item_path) and not item.startswith(".") and not item.startswith("backup_"):
+                    try:
+                        shutil.copy2(item_path, os.path.join(backup_dir, item))
+                    except OSError as e:
+                        self.logger.exception(f"Yedekleme sırasında {item} kopyalanamadı: {e}")
+                        failed_items.append(f"{item}: {e}")
+            
+            self.logger.info(f"Yedek oluşturuldu: {backup_dir}")
+            
+            if failed_items:
+                return backup_dir, "\n".join(failed_items[:10])
+            return backup_dir, None
+            
+        except OSError as e:
+            self.logger.exception(f"Yedek oluşturma hatası: {e}")
+            return None, str(e)
     
     def update_statistics(self, stats: dict):
         """İstatistikleri güncelle"""
@@ -2901,7 +3068,7 @@ class DosyaDuzenleyici(QMainWindow):
     
     def update_statistics_display(self, stats: dict):
         """İstatistikleri görüntüle"""
-        self.stats_table.setRowCount(8)
+        self.stats_table.setRowCount(9)
         
         if self.current_language == "tr":
             rows = [
@@ -2912,7 +3079,8 @@ class DosyaDuzenleyici(QMainWindow):
                 ["İstenen Thread Sayısı", str(stats.get("requested_threads", stats.get("thread_count_used", 1)))],
                 ["Kullanılan Thread Sayısı", str(stats.get("thread_count_used", 1))],
                 ["Toplam Boyut", stats.get("formatted_size", "0 B")],
-                ["İşlem Süresi", f"{stats.get('processing_time', 0):.2f} saniye"]
+                ["İşlem Süresi", f"{stats.get('processing_time', 0):.2f} saniye"],
+                ["Hata Sayısı", str(len(stats.get("errors", [])))]
             ]
         else:
             rows = [
@@ -2923,7 +3091,8 @@ class DosyaDuzenleyici(QMainWindow):
                 ["Requested Threads", str(stats.get("requested_threads", stats.get("thread_count_used", 1)))],
                 ["Threads Used", str(stats.get("thread_count_used", 1))],
                 ["Total Size", stats.get("formatted_size", "0 B")],
-                ["Processing Time", f"{stats.get('processing_time', 0):.2f} seconds"]
+                ["Processing Time", f"{stats.get('processing_time', 0):.2f} seconds"],
+                ["Errors", str(len(stats.get("errors", [])))]
             ]
         
         for i, row in enumerate(rows):
@@ -3039,7 +3208,14 @@ class DosyaDuzenleyici(QMainWindow):
         
         self.config["theme"] = self.current_theme
         self.apply_theme()
-        self.config_manager.save_config(self.config)
+        if not self.config_manager.save_config(self.config):
+            QMessageBox.warning(
+                self,
+                "Uyarı" if self.current_language == "tr" else "Warning",
+                (f"Tema kaydedilemedi: {self.config_manager.last_error}"
+                 if self.current_language == "tr"
+                 else f"Theme could not be saved: {self.config_manager.last_error}")
+            )
     
     def save_settings(self):
         """Ayarları kaydet"""
@@ -3057,9 +3233,14 @@ class DosyaDuzenleyici(QMainWindow):
         depth_map = {0: "low", 1: "medium", 2: "high"}
         self.config["document_analysis_depth"] = depth_map.get(depth_index, "medium")
         
-        self.config_manager.save_config(self.config)
-        success_msg = "Ayarlar kaydedildi!" if self.current_language == "tr" else "Settings saved!"
-        QMessageBox.information(self, "Başarılı" if self.current_language == "tr" else "Success", success_msg)
+        if self.config_manager.save_config(self.config):
+            success_msg = "Ayarlar kaydedildi!" if self.current_language == "tr" else "Settings saved!"
+            QMessageBox.information(self, "Başarılı" if self.current_language == "tr" else "Success", success_msg)
+        else:
+            error_msg = (f"Ayarlar kaydedilemedi: {self.config_manager.last_error}"
+                         if self.current_language == "tr"
+                         else f"Settings could not be saved: {self.config_manager.last_error}")
+            QMessageBox.critical(self, "Hata" if self.current_language == "tr" else "Error", error_msg)
     
     def update_ui_texts(self):
         """UI metinlerini güncelle"""
@@ -3156,9 +3337,26 @@ class DosyaDuzenleyici(QMainWindow):
 
 # ==================== APPLICATION ENTRY ====================
 
+def handle_uncaught_exception(exc_type, exc_value, exc_traceback):
+    """Yakalanmamış istisnaları logla ve kullanıcıya bildir"""
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
+    
+    logging.critical("Yakalanmamış hata", exc_info=(exc_type, exc_value, exc_traceback))
+    
+    if QApplication.instance():
+        QMessageBox.critical(
+            None,
+            "Beklenmeyen Hata",
+            f"Beklenmeyen bir hata oluştu:\n{exc_type.__name__}: {exc_value}\n\n"
+            f"Ayrıntılar dosya_duzenleyici.log dosyasında."
+        )
+
 def main():
     """Uygulama giriş noktası"""
     multiprocessing.freeze_support()
+    sys.excepthook = handle_uncaught_exception
     
     if hasattr(Qt, 'AA_EnableHighDpiScaling'):
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
